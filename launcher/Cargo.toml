@@ -16,3 +16,6 @@ windows = { workspace = true, features = [
     "Win32_UI",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+winres = "0.1"

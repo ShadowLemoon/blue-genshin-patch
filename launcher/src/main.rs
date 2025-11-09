@@ -2,20 +2,19 @@
 
 use std::collections::HashSet;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Module32First, Module32Next, Process32First, Process32Next, 
+    CreateToolhelp32Snapshot, Module32First, Module32Next, Process32First, Process32Next,
     MODULEENTRY32, PROCESSENTRY32, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::LibraryLoader::{LoadLibraryExW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Threading::CreateMutexA;
 use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_CBT};
 use windows::core::PCWSTR;
-use std::sync::LazyLock;
 
 const DEFAULT_EXECUTABLES: &[&str] = &["GenshinImpact.exe", "YuanShen.exe"];
 const DEFAULT_DLL_NAME: &str = "d3d11.dll";
@@ -160,7 +159,7 @@ fn hook_library(dll_path: &[u16]) -> Result<(Option<HHOOK>, Option<HANDLE>), i32
         // 创建互斥锁防止多个实例运行
         let mutex_name = windows::core::s!("Local\\3DMigotoLoader");
         let mutex = CreateMutexA(None, false, mutex_name).map_err(|_| 100)?;
-        
+
         if GetLastError().0 == 183 { // ERROR_ALREADY_EXISTS
             return Err(100);
         }
@@ -214,6 +213,7 @@ fn wait_for_injection(
 }
 
 /// 检查目标进程是否运行并验证注入
+/// 返回 true 表示发现了新注入的进程(而不是之前已存在的进程)
 fn check_for_running_target(target_executables: &[String], dll_path: &[u16]) -> bool {
     unsafe {
         let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
@@ -229,7 +229,7 @@ fn check_for_running_target(target_executables: &[String], dll_path: &[u16]) -> 
             ..Default::default()
         };
 
-        let mut found = false;
+        let mut found_new_injection = false;
 
         if Process32First(snapshot, &mut entry).is_ok() {
             loop {
@@ -245,8 +245,10 @@ fn check_for_running_target(target_executables: &[String], dll_path: &[u16]) -> 
 
                 // 检查是否是目标进程
                 if target_executables.iter().any(|target| target == &exe_name) {
-                    if verify_injection(&entry, dll_path) {
-                        found = true;
+                    // verify_injection 返回 (是否已注入, 是否是新进程)
+                    let (injected, is_new) = verify_injection(&entry, dll_path);
+                    if injected && is_new {
+                        found_new_injection = true;
                     }
                 }
 
@@ -257,12 +259,13 @@ fn check_for_running_target(target_executables: &[String], dll_path: &[u16]) -> 
         }
 
         let _ = CloseHandle(snapshot);
-        found
+        found_new_injection
     }
 }
 
 /// 验证 DLL 是否已注入到目标进程
-fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> bool {
+/// 返回 (是否已注入, 是否是新进程)
+fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> (bool, bool) {
     unsafe {
         // 获取 DLL 的基本文件名
         let dll_basename = get_basename_from_wide(dll_path);
@@ -273,7 +276,7 @@ fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> bool {
                 Ok(s) => break s,
                 Err(e) if e.code().0 == 0x8007012bu32 as i32 => continue, // ERROR_BAD_LENGTH, 重试
                 Err(_) => {
-                    return false;
+                    return (false, false);
                 }
             }
         };
@@ -285,7 +288,7 @@ fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> bool {
 
         if Module32First(snapshot, &mut me).is_err() {
             let _ = CloseHandle(snapshot);
-            return false;
+            return (false, false);
         }
 
         // 第一个模块是可执行文件本身
@@ -350,7 +353,7 @@ fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> bool {
         }
 
         let _ = CloseHandle(snapshot);
-        found
+        (found, is_new_process)
     }
 }
 
@@ -358,7 +361,7 @@ fn verify_injection(pe: &PROCESSENTRY32, dll_path: &[u16]) -> bool {
 fn get_basename_from_wide(path: &[u16]) -> String {
     let path_str = String::from_utf16_lossy(path);
     let path_str = path_str.trim_end_matches('\0');
-    
+
     if let Some(pos) = path_str.rfind('\\') {
         path_str[pos + 1..].to_string()
     } else {
@@ -375,18 +378,6 @@ fn get_directory_from_path(path: &str) -> String {
     }
 }
 
-/// 进程创建监控 (保留作为备用方案,但主要使用 Hook 方式)
-#[allow(dead_code)]
-fn monitor_process_creation(
-    _target_executables: Arc<Vec<String>>,
-    _dll_path: Arc<String>,
-    _injected: Arc<Mutex<bool>>,
-) {
-    // 此函数已被 Windows Hook 方式替代,保留作为参考
-    println!("注意: 当前使用 Windows Hook 方式进行注入,轮询监控已禁用");
-}
-
-#[allow(dead_code)]
 fn print_usage(program_name: &str) {
     eprintln!("用法: {} [选项]", program_name);
     eprintln!();
@@ -404,96 +395,4 @@ fn print_usage(program_name: &str) {
     eprintln!("  {} --exe \"My Game.exe\"                # 带空格的进程名", program_name);
     eprintln!("  {} --dll custom.dll --exe Game1.exe --exe Game2.exe", program_name);
     eprintln!("                                            # 指定 DLL 和多个目标进程");
-}
-
-/// 查找目标进程,返回 (PID, 进程名) - 已废弃,使用 check_for_running_target 替代
-#[allow(dead_code)]
-fn find_target_process(target_executables: &[String]) -> Option<(u32, String)> {
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-
-        let mut entry = PROCESSENTRY32 {
-            dwSize: std::mem::size_of::<PROCESSENTRY32>() as u32,
-            ..Default::default()
-        };
-
-        if Process32First(snapshot, &mut entry).is_ok() {
-            loop {
-                // 获取进程名
-                let exe_name = String::from_utf8_lossy(
-                    &entry.szExeFile
-                        .iter()
-                        .take_while(|&&c| c != 0)
-                        .map(|&c| c as u8)
-                        .collect::<Vec<u8>>(),
-                )
-                .to_string();
-
-                // 检查是否是目标进程
-                if target_executables.iter().any(|target| target == &exe_name) {
-                    let pid = entry.th32ProcessID;
-                    let _ = CloseHandle(snapshot);
-                    return Some((pid, exe_name));
-                }
-
-                if Process32Next(snapshot, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-
-        let _ = CloseHandle(snapshot);
-        None
-    }
-}
-
-/// 获取所有匹配的目标进程 - 已废弃,使用 check_for_running_target 替代
-#[allow(dead_code)]
-fn get_all_target_processes(target_executables: &[String]) -> Option<Vec<(u32, String)>> {
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-
-        let mut entry = PROCESSENTRY32 {
-            dwSize: std::mem::size_of::<PROCESSENTRY32>() as u32,
-            ..Default::default()
-        };
-
-        let mut results = Vec::new();
-
-        if Process32First(snapshot, &mut entry).is_ok() {
-            loop {
-                let exe_name = String::from_utf8_lossy(
-                    &entry.szExeFile
-                        .iter()
-                        .take_while(|&&c| c != 0)
-                        .map(|&c| c as u8)
-                        .collect::<Vec<u8>>(),
-                )
-                .to_string();
-
-                if target_executables.iter().any(|target| target == &exe_name) {
-                    results.push((entry.th32ProcessID, exe_name));
-                }
-
-                if Process32Next(snapshot, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-
-        let _ = CloseHandle(snapshot);
-
-        if results.is_empty() {
-            None
-        } else {
-            Some(results)
-        }
-    }
-}
-
-/// 标准远程线程注入方式 - 已废弃,使用 Windows Hook 方式替代
-#[allow(dead_code)]
-fn inject_standard(_h_target: HANDLE, _dll_path: &str) -> bool {
-    // 此函数已被 Windows Hook 方式替代
-    false
 }

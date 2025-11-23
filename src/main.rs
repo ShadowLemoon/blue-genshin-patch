@@ -18,7 +18,13 @@ use windows::Win32::UI::Shell::ShellExecuteA;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 use windows::core::{PCSTR, s};
 
-const EXECUTABLES: &[&str] = &["ZenlessZoneZero.exe", "ZenlessZoneZeroBeta.exe"];
+const EXECUTABLES: &[&str] = &[
+    "Yuanshen.exe",
+    "GenshinImpact.exe",
+    "StarRail.exe",
+    "ZenlessZoneZero.exe",
+    "ZenlessZoneZeroBeta.exe"
+];
 
 fn main() -> ExitCode {
     if !is_admin() {

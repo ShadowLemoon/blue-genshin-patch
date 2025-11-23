@@ -49,10 +49,10 @@ fn main() -> ExitCode {
         }
     };
 
-    // 2. 构建 DLL 的搜索路径 (../plugins/)
-    let dll_search_dir = parent_dir.join("plugins");
+    // 2. 构建 DLL 的搜索路径 (../plugin/)
+    let dll_search_dir = parent_dir.join("plugin");
     if !dll_search_dir.is_dir() {
-        eprintln!("Plugins directory not found: {}", dll_search_dir.display());
+        eprintln!("Plugin directory not found: {}", dll_search_dir.display());
         let _ = std::io::stdin().read_line(&mut String::new());
         return ExitCode::FAILURE;
     }
@@ -73,13 +73,13 @@ fn main() -> ExitCode {
 
     let dll_path = match dlls.len() {
         0 => {
-            eprintln!("No DLL found in plugins directory.");
+            eprintln!("No DLL found in plugin directory.");
             let _ = std::io::stdin().read_line(&mut String::new());
             return ExitCode::FAILURE;
         }
         1 => dlls[0].clone(),
         _ => {
-            eprintln!("Multiple DLLs found in plugins directory. Please keep only one.");
+            eprintln!("Multiple DLLs found in plugin directory. Please keep only one.");
             for dll in dlls {
                 eprintln!(" - {}", dll.display());
             }
